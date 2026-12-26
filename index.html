@@ -1,0 +1,90 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><title>Cafe POS</title>
+<style>
+*{box-sizing:border-box}body{margin:0;font:15px system-ui,sans-serif;background:#e9edf2;color:#172033;padding:env(safe-area-inset-top) 0 env(safe-area-inset-bottom)}
+button,input,select{font:inherit;padding:9px 12px;border-radius:8px;border:1px solid #c5ceda;background:#fff;color:inherit}button{cursor:pointer}
+.p{background:#3949ab;color:#fff;border:0}.g{background:#047857;color:#fff;border:0}.r{color:#b91c1c}.on{background:#172033;color:#fff}
+header{display:flex;gap:6px;padding:8px;background:#172033;flex-wrap:wrap}main{padding:8px}
+.row{display:flex;gap:6px;flex-wrap:wrap;align-items:center;margin:6px 0}.sp{flex:1}
+.cols{display:grid;gap:10px}@media(min-width:760px){.cols{grid-template-columns:3fr 2fr}.bill{position:sticky;top:8px;align-self:start}}
+.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(130px,1fr));gap:8px}.grid button{min-height:84px;text-align:left}.grid b{display:block;margin-top:6px;font-size:18px}
+.card{background:#fff;border-radius:12px;padding:12px;margin-bottom:8px}.total{font-size:26px;font-weight:700}
+.msg{padding:12px;border-radius:8px;font-weight:700;font-size:18px}
+#toast{position:fixed;bottom:20px;left:10px;right:10px;text-align:center}
+</style></head><body><div id="app"></div><div id="toast"></div>
+<script src="xlsx.full.min.js"></script>
+<script>
+const $=id=>document.getElementById(id),
+load=(k,d)=>{try{return JSON.parse(localStorage['pos_'+k])}catch{return d}},
+save=(k,v)=>{try{localStorage['pos_'+k]=JSON.stringify(v);return true}catch{alert('Could not save. Storage is full.');return false}},
+r2=n=>Math.round(n*100)/100, num=v=>Math.max(0,Number(v)||0),
+inr=n=>'₹'+Number(n).toLocaleString('en-IN',{maximumFractionDigits:2}),
+esc=s=>String(s).replace(/[&<>"]/g,c=>'&#'+c.charCodeAt(0)+';');
+let menu=load('menu',[['Burger','Fast Food',120],['Fries','Fast Food',90],['Coke','Drinks',40],['Coffee','Drinks',60],['Paneer Thali','Main Course',220]].map(([name,cat,price],i)=>({id:i+1,name,cat,price}))),
+orders=load('orders',[]),b=load('bill',null)||blank(),tab='bill',cat='All',logged=false,editing=null;
+function blank(){return{items:[],tax:0,disc:0,mode:'Cash',paid:''}}
+const calc=o=>{const sub=r2(o.items.reduce((s,i)=>s+i.price*i.qty,0));return{sub,total:r2(Math.max(0,sub-num(o.disc))*(1+num(o.tax)/100))}};
+const toast=t=>{$('toast').innerHTML=`<div class="msg g">${esc(t)}</div>`;setTimeout(()=>$('toast').innerHTML='',4000)};
+async function hash(s){const h=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(s));return[...new Uint8Array(h)].join('.')}
+async function login(){const v=$('pin').value;if(!/^\d{4,8}$/.test(v))return alert('Enter 4 to 8 digits');const h=await hash(v),old=load('pin',null);
+if(!old)save('pin',h);else if(old!==h)return alert('Wrong PIN');logged=true;render()}
+
+function render(){
+if(!logged){$('app').innerHTML=`<main class="card"><h2>Cafe POS</h2><p>${load('pin',null)?'Enter your PIN':'Create a PIN of 4 to 8 digits. Keep it safe: it cannot be recovered.'}</p><div class="row"><input id="pin" type="password" inputmode="numeric"><button class="p" onclick="login()">Sign in</button></div></main>`;return}
+$('app').innerHTML=`<header>${[['bill','Billing'],['menu','Menu'],['hist','Orders']].map(([k,l])=>`<button class="${tab==k?'p':''}" onclick="tab='${k}';editing=null;render()">${l}</button>`).join('')}<span class="sp"></span><button onclick="logged=false;render()">Sign out</button></header><main>${({bill:billView,menu:menuView,hist:histView})[tab]()}</main>`;
+if(tab=='bill')update()}
+
+function billView(){const live=menu.filter(m=>!m.hide),cats=['All',...new Set(live.map(m=>m.cat))];
+return`<div class="cols"><section><div class="row">${cats.map((c,i)=>`<button class="${c==cat?'on':''}" data-c="${esc(c)}" onclick="cat=this.dataset.c;render()">${esc(c)}</button>`).join('')}</div>
+<div class="grid">${live.filter(m=>cat=='All'||m.cat==cat).map(m=>`<button onclick="add(${m.id})">${esc(m.name)}<b>${inr(m.price)}</b></button>`).join('')}</div></section>
+<section class="bill card">${b.items.map((i,n)=>`<div class="row"><span class="sp">${esc(i.name)}<br><small>${inr(i.price)}</small></span><button onclick="qty(${n},-1)">−</button>${i.qty}<button onclick="qty(${n},1)">+</button><button class="r" onclick="b.items.splice(${n},1);keep()">✕</button></div>`).join('')||'<p>Tap a dish to start a bill.</p>'}
+<div class="row">Tax %<input size="4" inputmode="decimal" value="${b.tax}" oninput="b.tax=this.value;update()">Discount ₹<input size="5" inputmode="decimal" value="${b.disc}" oninput="b.disc=this.value;update()"></div>
+<div id="sum"></div><div class="row">${['Cash','Online'].map(m=>`<button class="sp ${b.mode==m?'on':''}" onclick="b.mode='${m}';b.paid=${m=='Online'?'calc(b).total':"''"};keep()">${m=='Online'?'Online / UPI':m}</button>`).join('')}</div>
+<input id="paid" style="width:100%" inputmode="decimal" placeholder="Amount paid by customer" value="${b.paid}" oninput="b.paid=this.value;update()">
+<div class="row"><button onclick="quick()">Exact</button>${[100,200,500,2000].map(n=>`<button onclick="quick(${n})">+₹${n}</button>`).join('')}</div>
+<div id="change"></div><button class="g" style="width:100%" onclick="confirmOrder()">Confirm & save order</button></section></div>`}
+function update(){const{sub,total}=calc(b),d=r2(num(b.paid)-total);save('bill',b);
+$('sum').innerHTML=`Subtotal ${inr(sub)}<div class="total">Total ${inr(total)}</div>`;
+$('change').innerHTML=b.items.length?`<p class="msg" style="background:${d>=0?'#d1fae5;color:#065f46':'#fee2e2;color:#991b1b'}">${d>=0?'Return '+inr(d)+' to customer':'Pending amount: '+inr(-d)}</p>`:''}
+function keep(){save('bill',b);render()}
+function add(id){const m=menu.find(x=>x.id==id),i=b.items.find(x=>x.id==id&&x.price==m.price);i?i.qty++:b.items.push({id,name:m.name,price:m.price,qty:1});if(b.mode=='Online')b.paid=calc(b).total;keep()}
+function qty(n,d){b.items[n].qty+=d;if(b.items[n].qty<1)b.items.splice(n,1);keep()}
+function quick(n){b.paid=n?r2(num(b.paid)+n):calc(b).total;$('paid').value=b.paid;update()}
+function confirmOrder(){const{sub,total}=calc(b),paid=num(b.paid);if(!b.items.length)return alert('Add a dish first');if(paid<total)return alert('Pending amount: '+inr(r2(total-paid)));
+const o={...b,id:'ORD-'+Date.now(),time:Date.now(),sub,total,paid,change:r2(paid-total),status:'Completed'};
+if(!save('orders',[o,...orders]))return;orders=[o,...orders];b=blank();keep();toast('Saved. Return '+inr(o.change))}
+
+function menuView(){const m=menu.find(x=>x.id==editing)||{};
+return`<div class="card"><div class="row"><input id="mn" placeholder="Dish name" value="${esc(m.name||'')}"><input id="mc" placeholder="Category" value="${esc(m.cat||'')}"><input id="mp" placeholder="Price ₹" inputmode="decimal" value="${m.price??''}"><button class="p" onclick="saveDish()">${editing?'Save dish':'Add dish'}</button></div></div>
+${menu.map(m=>`<div class="card row"><span class="sp">${esc(m.name)}, ${esc(m.cat)}, ${inr(m.price)}${m.hide?' (hidden)':''}</span><button onclick="editing=${m.id};render();scrollTo(0,0)">Edit</button><button onclick="hide(${m.id})">${m.hide?'Show':'Hide'}</button><button class="r" onclick="del(${m.id})">Delete</button></div>`).join('')}`}
+function saveDish(){const name=$('mn').value.trim(),c=$('mc').value.trim(),price=r2(num($('mp').value));if(!name||!c||!price)return alert('Enter name, category and price');
+editing?Object.assign(menu.find(x=>x.id==editing),{name,cat:c,price}):menu.push({id:Date.now(),name,cat:c,price});editing=null;cat='All';save('menu',menu);render()}
+function hide(id){const m=menu.find(x=>x.id==id);m.hide=!m.hide;cat='All';save('menu',menu);render()}
+function del(id){if(!confirm('Delete this dish?'))return;menu=menu.filter(x=>x.id!=id);editing=null;cat='All';save('menu',menu);render()}
+
+let range='today',from='',to='';
+function filtered(){const d=new Date();d.setHours(0,0,0,0);const day=n=>{const x=new Date(d);x.setDate(x.getDate()+n);return+x};
+let a=day(0),z=day(1);if(range=='yesterday'){a=day(-1);z=day(0)}if(range=='week')a=day(-((d.getDay()+6)%7));
+if(range=='custom'){a=from?+new Date(from+'T00:00'):0;z=to?+new Date(to+'T00:00')+864e5:Infinity}
+return orders.filter(o=>o.time>=a&&o.time<z)}
+const items=o=>o.items.map(i=>i.name+' x'+i.qty).join(', ');
+function histView(){return`<div class="row"><select onchange="range=this.value;render()">${[['today','Today'],['yesterday','Yesterday'],['week','This week'],['custom','Custom dates']].map(([v,l])=>`<option value="${v}" ${v==range?'selected':''}>${l}</option>`).join('')}</select>${range=='custom'?`<input type="date" value="${from}" onchange="from=this.value;render()"><input type="date" value="${to}" onchange="to=this.value;render()">`:''}<button class="g" onclick="excel()">Download sales report (Excel)</button></div>
+${filtered().map(o=>editing==o.id?editView(o):`<div class="card"><b>${o.id}</b> ${o.status}<br><small>${new Date(o.time).toLocaleString('en-IN')}</small><br>${esc(items(o))}<br>${o.mode}: total ${inr(o.total)}, paid ${inr(o.paid)}, change ${inr(o.change)}${o.log?`<br><small>${o.log.map(esc).join('<br>')}</small>`:''}${o.status=='Voided'?'':`<div class="row"><button onclick="editing='${o.id}';render()">Edit</button><button class="r" onclick="voidOrder('${o.id}')">Void</button></div>`}</div>`).join('')||'<p>No orders for these dates.</p>'}`}
+function editView(o){return`<div class="card"><b>Edit ${o.id}</b>${o.items.map((i,n)=>`<div class="row"><span class="sp">${esc(i.name)}</span>Qty<input id="q${n}" size="3" inputmode="numeric" value="${i.qty}"></div>`).join('')}<div class="row"><select id="em">${['Cash','Online'].map(m=>`<option ${m==o.mode?'selected':''}>${m}</option>`).join('')}</select>Paid ₹<input id="ep" size="7" inputmode="decimal" value="${o.paid}"><button class="p" onclick="saveOrder('${o.id}')">Save changes</button><button onclick="editing=null;render()">Cancel</button></div></div>`}
+function saveOrder(id){const o=orders.find(x=>x.id==id),n={...o,items:o.items.map((i,k)=>({...i,qty:Math.floor(num($('q'+k).value))})).filter(i=>i.qty),mode:$('em').value,paid:num($('ep').value)};
+Object.assign(n,calc(n));n.change=r2(n.paid-n.total);if(!n.items.length||n.change<0)return alert('Keep at least one item and a paid amount that covers '+inr(n.total));
+n.status='Edited';n.log=[...(o.log||[]),`Edited ${new Date().toLocaleString('en-IN')}: was ${items(o)}, ${o.mode}, total ${inr(o.total)}, paid ${inr(o.paid)}`];
+Object.assign(o,n);save('orders',orders);editing=null;render()}
+function voidOrder(id){if(!confirm('Void this order? It stays on record but is removed from sales totals.'))return;const o=orders.find(x=>x.id==id);o.status='Voided';o.log=[...(o.log||[]),'Voided '+new Date().toLocaleString('en-IN')];save('orders',orders);render()}
+
+async function excel(){const list=filtered();if(!list.length)return alert('No orders for these dates');
+const rows=list.map(o=>({'Order ID':o.id,'Date & Time':new Date(o.time).toLocaleString('en-IN'),'Items Breakdown':items(o),'Total Bill (₹)':o.total,'Payment Method':o.mode,'Customer Paid (₹)':o.paid,'Change Returned (₹)':o.change,Status:o.status}));
+const ok=list.filter(o=>o.status!='Voided'),sum=m=>r2(ok.filter(o=>!m||o.mode==m).reduce((s,o)=>s+o.total,0));
+const wb=XLSX.utils.book_new(),s1=XLSX.utils.json_to_sheet(rows),s2=XLSX.utils.aoa_to_sheet([['Total Orders',ok.length],['Cash Collected (₹)',sum('Cash')],['Online/UPI Collected (₹)',sum('Online')],['Net Revenue (₹)',sum()]]);
+s1['!cols']=[18,22,40,14,16,18,20,10].map(wch=>({wch}));s2['!cols']=[{wch:28},{wch:14}];
+XLSX.utils.book_append_sheet(wb,s1,'Order Details');XLSX.utils.book_append_sheet(wb,s2,'Summary');
+const name=`sales-${Date.now()}.xlsx`,C=window.Capacitor;
+try{if(C?.isNativePlatform()){const{Filesystem,Share}=C.Plugins,f=await Filesystem.writeFile({path:name,data:XLSX.write(wb,{type:'base64',bookType:'xlsx'}),directory:'CACHE'});await Share.share({title:name,files:[f.uri]})}else XLSX.writeFile(wb,name)}catch(e){if(!/cancel/i.test(e.message))alert('Export failed: '+e.message)}}
+
+document.onkeydown=e=>{if(!logged){if(e.key=='Enter')login();return}if(tab!='bill')return;if(e.key=='F2'){e.preventDefault();quick()}if(e.key=='F9'){e.preventDefault();confirmOrder()}};
+render();
+</script></body></html>
